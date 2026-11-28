@@ -1,0 +1,54 @@
+# Python environments, bytecode and package metadata
+.venv/
+venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+
+# Test, lint, type-check and coverage output
+tools/
+test/
+tests/
+Test/
+Tests/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+junit.xml
+
+# Local credentials
+.env
+.env.*
+
+# Runtime state, generated fixtures and build / release output
+/data/
+/build/
+/dist/
+/release/
+/.build-tools/
+/src/linjie_stage/desktop/assets/ppt_window_guard64.dll
+*.dmp
+*.tmp
+*.log
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+
+# Local editor and operating-system files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini

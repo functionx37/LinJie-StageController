@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LinJie 弹幕层</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+    .comment { position: absolute; left: 0; white-space: nowrap; font: 600 30px/44px "Microsoft YaHei", sans-serif;
+      color: white; text-shadow: 0 1px 3px black, 1px 0 2px black; will-change: transform; }
+  </style>
+</head>
+<body>
+<script>
+// 仅为可替换的透明弹幕输出层；GUI/舞台合成器可直接订阅同一事件接口。
+const token = new URLSearchParams(location.hash.slice(1)).get('token');
+const lanes = [];
+let retry = 1000;
+function showComment(message) {
+  const now = performance.now();
+  const count = Math.max(1, Math.floor(innerHeight / 50));
+  let lane = -1;
+  for (let i = 0; i < count; i++) {
+    if ((lanes[i] || 0) <= now) { lane = i; break; }
+  }
+  if (lane === -1) return;
+  const item = document.createElement('div');
+  item.className = 'comment';
+  for (const part of message.segments || [{type:'text', text:message.text}]) {
+    if (part.type === 'emoji' && /^\d+$/.test(part.id)) {
+      const img = document.createElement('img');
+      img.src = `/stage/emoji/${part.id}.png`;
+      img.style.cssText = 'width:44px;height:44px;vertical-align:middle;object-fit:contain';
+      img.alt = '';
+      img.onerror = () => img.remove();
+      item.appendChild(img);
+    } else if (part.type === 'text') {
+      item.appendChild(document.createTextNode(part.text || ''));
+    }
+  }
+  if (message.color && CSS.supports('color', message.color)) item.style.color = message.color;
+  item.style.top = `${lane * 50}px`;
+  document.body.append(item);
+  const width = item.getBoundingClientRect().width;
+  const speed = 180;
+  lanes[lane] = now + (width + 80) / speed * 1000;
+  const animation = item.animate([
+    { transform: `translateX(${innerWidth}px)` },
+    { transform: `translateX(${-width}px)` },
+  ], { duration: (innerWidth + width) / speed * 1000, easing: 'linear' });
+  animation.onfinish = () => item.remove();
+}
+function connect() {
+  if (!token) { console.error('弹幕层缺少只读令牌：请在地址 #token= 后填写。'); return; }
+  const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/stage/v1/events`);
+  socket.onopen = () => socket.send(JSON.stringify({ token }));
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data);
+    retry = 1000;
+    if (message.type === 'danmaku.created') showComment(message.payload);
+  };
+  socket.onclose = event => {
+    if (event.code === 1008) { console.error('弹幕层令牌无效。'); return; }
+    setTimeout(connect, retry);
+    retry = Math.min(10000, retry * 2);
+  };
+}
+connect();
+</script>
+</body>
+</html>
