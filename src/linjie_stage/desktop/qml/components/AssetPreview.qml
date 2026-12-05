@@ -49,7 +49,7 @@ Column {
         Text { anchors.centerIn: parent; visible: stage.selected.kind === "none"; text: "单击素材预览"; color: "#aaaaaa"; font.pixelSize: 13 }
     }
     RowLayout {
-        width: parent.width; enabled: stage.selected.kind === "cue"
+        width: parent.width; spacing: 6; enabled: stage.selected.kind === "cue"
         IconButton {
             Layout.minimumWidth: 38; Layout.maximumWidth: 38
             symbol: preview.pb.playing ? "pause" : "play"
@@ -71,7 +71,7 @@ Column {
         }
     }
     RowLayout {
-        width: parent.width; spacing: 10
+        width: parent.width; spacing: 6
         Item {
             Layout.minimumWidth: 38; Layout.maximumWidth: 38; Layout.preferredHeight: 38
             Image {
@@ -82,18 +82,34 @@ Column {
         }
         StageSlider {
             objectName: "previewVolumeSlider"
-            Layout.preferredWidth: Math.min(128, preview.width * 0.26)
-            Layout.minimumWidth: 70; Layout.maximumWidth: 128
-            enabled: stage.selected.kind === "cue"
-            from: 0; to: 1
-            value: stage.selected.volume === undefined ? 1 : stage.selected.volume
-            onMoved: stage.edit("volume", value)
+            Layout.fillWidth: true; Layout.minimumWidth: 30; Layout.maximumWidth: 128
+            enabled: stage.selected.kind === "cue" && stage.selected.mediaKind !== "image"
+            from: 0; to: 4
+            value: Math.sqrt(stage.selected.volume === undefined ? 1 : stage.selected.volume)
+            onMoved: stage.edit("volume", Math.round(value * value * 100) / 100)
             Accessible.name: "素材音量"
+            ToolTip.visible: hovered
+            ToolTip.text: "100% 为原音量，超过 100% 可放大；也可直接输入数值"
         }
-        Item { Layout.fillWidth: true; Layout.minimumWidth: 12 }
+        StageStep {
+            objectName: "assetVolumeInput"
+            Layout.preferredWidth: 100
+            enabled: stage.selected.kind === "cue" && stage.selected.mediaKind !== "image"
+            from: 0; to: 1600; stepSize: 5
+            value: Math.round((stage.selected.volume === undefined ? 1 : stage.selected.volume) * 100)
+            font.pixelSize: 12
+            textFromValue: function(value, locale) { return value + "%" }
+            valueFromText: function(text, locale) { return Math.round(Number(text.replace(/%/g, "").trim())) }
+            validator: RegularExpressionValidator { regularExpression: /\d{1,4}%?/ }
+            onValueModified: stage.edit("volume", value / 100)
+            Accessible.name: "素材音量百分比"
+            ToolTip.visible: hovered
+            ToolTip.text: "直接输入百分比；100% 为原音量，0% 为静音"
+        }
         StageCombo {
             objectName: "previewAudioDeviceCombo"
-            Layout.preferredWidth: Math.min(200, preview.width * 0.52)
+            Layout.fillWidth: true; Layout.minimumWidth: 0
+            Layout.preferredWidth: Math.min(160, preview.width * 0.37)
             model: stage.previewAudioDevices; textRole: "name"
             currentIndex: stage.previewAudioDeviceIndex
             onActivated: stage.previewAudioDevice(currentIndex)
@@ -103,5 +119,11 @@ Column {
             ToolTip.text: "预览音频输出 · " + currentText
             ToolTip.delay: 600
         }
+    }
+    Text {
+        width: parent.width
+        visible: stage.selected.volumeBusy === true
+        text: "正在准备放大播放，完成后自动应用…"
+        color: Theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap
     }
 }

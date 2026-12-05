@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>临界 · 现场投票</title>
+  <link rel="stylesheet" href="voting.css">
+  <script src="voting.js" defer></script>
+</head>
+<body>
+  <main id="board" class="board" hidden aria-label="现场投票结果">
+    <header>
+      <div class="ident"><span class="kicker">VOTE</span><span class="ident-cn">投票</span><span class="ident-en">LIVE POLL</span></div>
+      <div class="heading"><div class="eyebrow">THE AUDIENCE HAS A VOICE</div><h1 id="title"></h1></div>
+      <div id="status" class="status"><span class="dot"></span><span id="statusText">LIVE</span></div>
+    </header>
+    <div class="summary">
+      <span id="subtitle">实时票数排名</span>
+      <div class="totals"><span><strong id="people">0</strong> 人参与</span><span class="separator"></span><span><strong id="total">0</strong> 票</span></div>
+    </div>
+    <div class="axis"><span>RANK / 选项</span><div id="ticks" class="ticks"></div><span>票数</span></div>
+    <section id="chart" class="chart" aria-label="选项排名条形图">
+      <div class="grid"><i></i><i></i><i></i><i></i><i></i></div>
+      <div id="rows"></div>
+    </section>
+    <footer><div><span id="instruction">在 QQ 群中发送对应选项投票</span></div><span id="clock"></span></footer>
+  </main>
+</body>
+</html>

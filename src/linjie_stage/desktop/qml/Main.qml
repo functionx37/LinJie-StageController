@@ -126,6 +126,7 @@ ApplicationWindow {
                             { icon: "monitor", title: "演出" },
                             { icon: "edit", title: "编排" },
                             { icon: "ticket", title: "抽奖" },
+                            { icon: "vote", title: "投票" },
                             { icon: "bot", title: "QQ" }
                         ]
                         delegate: SideTab {
@@ -147,14 +148,24 @@ ApplicationWindow {
                     Layout.leftMargin: 24; Layout.rightMargin: 26
                     spacing: 10
                     Text {
-                        text: ["演出现场", "节目编排", "抽奖活动", "QQ"][root.page]
+                        text: ["演出现场", "节目编排", "抽奖活动", "现场投票", "QQ"][root.page]
                         color: Theme.text; font.pixelSize: 25; font.weight: Font.DemiBold
                     }
                     Item { Layout.fillWidth: true }
                     StageButton {
+                        objectName: "autoMatchVolumeButton"
+                        text: "自动音量匹配"; visible: root.page === 1
+                        onClicked: { stage.openAudioMatch(); audioMatchDialog.open() }
+                    }
+                    StageButton {
                         objectName: "newRaffleButton"
                         text: "＋ 新建抽奖"; visible: root.page === 2; primary: true
-                        onClicked: rafflePage.edit("", null)
+                        onClicked: if (rafflePage.item) rafflePage.item.edit("", null)
+                    }
+                    StageButton {
+                        objectName: "newPollButton"
+                        text: "＋ 新建投票"; visible: root.page === 3; primary: true
+                        onClicked: if (pollPage.item) pollPage.item.edit("", null)
                     }
                 }
                 StackLayout {
@@ -162,9 +173,30 @@ ApplicationWindow {
                     Layout.leftMargin: 24; Layout.rightMargin: 24; Layout.bottomMargin: 24
                     currentIndex: root.page
                     Performance { id: performancePage }
-                    Editor {}
-                    Interaction { id: rafflePage }
-                    QQPage { id: qqPage }
+                    // Retain each page after its first visit, including forms and scroll state.
+                    Loader {
+                        focus: root.page === 1
+                        active: root.page === 1 || status === Loader.Ready
+                        source: "Editor.qml"
+                    }
+                    Loader {
+                        id: rafflePage
+                        focus: root.page === 2
+                        active: root.page === 2 || status === Loader.Ready
+                        source: "Interaction.qml"
+                    }
+                    Loader {
+                        id: pollPage
+                        focus: root.page === 3
+                        active: root.page === 3 || status === Loader.Ready
+                        source: "Voting.qml"
+                    }
+                    Loader {
+                        id: qqPage
+                        focus: root.page === 4
+                        active: root.page === 4 || status === Loader.Ready
+                        source: "QQPage.qml"
+                    }
                 }
             }
         }
@@ -172,14 +204,17 @@ ApplicationWindow {
             objectName: "controlPreview"
             monitor: true
             readonly property Item slot: root.page === 0 ? performancePage.previewSlot
-                                       : root.page === 2 ? rafflePage.previewSlot
-                                       : root.page === 3 ? qqPage.previewSlot : null
+                                       : root.page === 2 && rafflePage.item ? rafflePage.item.previewSlot
+                                       : root.page === 3 && pollPage.item ? pollPage.item.previewSlot
+                                       : root.page === 4 && qqPage.item ? qqPage.item.previewSlot : null
             parent: slot || performancePage.previewSlot
             anchors.fill: parent
             visible: slot !== null
             rendering: visible && root.visible && root.visibility !== Window.Minimized
         }
     }
+
+    AudioMatchDialog { id: audioMatchDialog }
 
     Dialog {
         id: clearCacheDialog

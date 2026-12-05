@@ -92,6 +92,7 @@ class PowerPoint(QObject):
         self._capture_started_at = 0
         self._hwnd = 0
         self._native_state = {}
+        self.media = []
         self.startup_events = []
         self.worker_output = ""
         self._active = False
@@ -191,6 +192,7 @@ class PowerPoint(QObject):
             self.generation += 1
             self.path = path
             self.rows = []
+            self.media = []
             self._slide_model.replace([])
             self.ready = False
             # Keep the old renderer alive until the worker closes its document.
@@ -216,6 +218,12 @@ class PowerPoint(QObject):
 
     def navigate(self, delta):
         if self.ready and self._hwnd:
+            if delta < 0:
+                # Key messages to an unfocused speaker window are ignored while
+                # an embedded media player owns input. The STA view handles both
+                # reversing the current build and returning to the previous page.
+                self._send({"action": "previous"})
+                return
             # Resolve the final build against Office's current state, not the
             # half-second-old preview state. Keep ordinary animation input native.
             if delta > 0 and self.rows and self.index == len(self.rows):
@@ -230,10 +238,6 @@ class PowerPoint(QObject):
                 if delta > 0:
                     win32gui.PostMessage(self._hwnd, win32con.WM_LBUTTONDOWN, 1, 0)
                     win32gui.PostMessage(self._hwnd, win32con.WM_LBUTTONUP, 0, 0)
-                else:
-                    win32gui.PostMessage(self._hwnd, win32con.WM_KEYDOWN, win32con.VK_LEFT, 1)
-                    win32gui.PostMessage(self._hwnd, win32con.WM_KEYUP,
-                                         win32con.VK_LEFT, 0xC0000001)
             except win32gui.error as error:
                 self._fail("PowerPoint 放映窗口无法接收操作：" + str(error)[:160])
 
@@ -267,6 +271,7 @@ class PowerPoint(QObject):
             elif kind == "state":
                 self._native_state = message
                 self.index, self.click = message["index"], message["click"]
+                self.media = message.get("mediaControls", [])
             elif kind == "window":
                 self._reloading = False
                 self._stop_capture()
@@ -290,11 +295,17 @@ class PowerPoint(QObject):
                 self.busy = True
                 self.ready = False
                 self._reloading = True
+                self.media = []
             self.changed.emit()
 
     def _start_capture_if_current(self, hwnd, token):
         if token == self._capture_generation and not self._closing:
             self._start_capture(hwnd)
+
+    def control_media(self, slide_id, shape_id, operation, value=0):
+        if self.ready and self._active and operation in {"play", "pause", "seek", "volume"}:
+            self._send({"action": "media", "slideId": slide_id, "id": shape_id,
+                        "operation": operation, "value": value})
 
     def _start_capture(self, hwnd):
         self._stop_capture()

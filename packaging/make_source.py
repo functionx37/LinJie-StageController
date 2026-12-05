@@ -11,11 +11,18 @@ TOP_LEVEL = {
     ".gitignore", ".gitattributes", "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md",
     "build-windows.ps1", "desktop.py", "start.bat", "pyproject.toml", "uv.lock",
 }
-SOURCE_DIRS = {"src", "docs", "packaging"}
+SOURCE_DIRS = {"src", "packaging", "docs/images"}
 EXCLUDED_PARTS = {
     "__pycache__", "tests", "test", "tools", "data", ".git", ".venv", "venv",
     "build", "dist", "release",
 }
+
+
+def included(name):
+    relative = Path(name)
+    return name in TOP_LEVEL or any(
+        relative.is_relative_to(directory) for directory in SOURCE_DIRS
+    )
 
 
 def main():
@@ -26,7 +33,9 @@ def main():
         raw = subprocess.check_output(
             ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
         )
-        names = sorted(set(name for name in raw.decode("utf-8").split("\0") if name))
+        deleted = subprocess.check_output(["git", "ls-files", "--deleted", "-z"], cwd=ROOT)
+        names = sorted(set(raw.decode("utf-8").split("\0"))
+                       - set(deleted.decode("utf-8").split("\0")) - {""})
     else:
         # The published source ZIP has no Git metadata and must also build.
         names = sorted({
@@ -37,11 +46,14 @@ def main():
     files = []
     for name in names:
         relative = Path(name)
-        if relative.parts[0] not in SOURCE_DIRS and name not in TOP_LEVEL:
+        if not included(name):
             continue
         if any(part.lower() in EXCLUDED_PARTS for part in relative.parts):
             continue
         if relative.name == ".env" or relative.name.startswith(".env."):
+            continue
+        if (relative.parent == Path("packaging")
+                and relative.name.startswith(("benchmark_", "check_"))):
             continue
         if relative.suffix.lower() in {".dll", ".pyd", ".exe", ".pyc", ".dmp", ".log", ".tmp"}:
             continue

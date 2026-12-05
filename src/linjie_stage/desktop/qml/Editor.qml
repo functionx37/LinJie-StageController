@@ -160,8 +160,10 @@ Item {
         objectName: "addAllMediaButton"
         x: libraryPanel.x + libraryPanel.width + (columns.spacing - width) / 2
         y: (columns.height - height) / 2; z: 10; symbol: "arrow-right"
-        tip: "按默认顺序将全部素材追加到节目单"; accent: true
-        onClicked: stage.addAllMedia()
+        tip: stage.selected.kind === "cue" && !stage.selected.entryId
+             ? "将选中素材追加到节目单" : "按默认顺序将全部素材追加到节目单"
+        accent: true
+        onClicked: stage.addSelectedOrAllMedia()
         background: Rectangle { radius: 8; color: parent.hovered ? Theme.selected : Theme.surface; border.color: Theme.border }
     }
     ConfirmDialog {

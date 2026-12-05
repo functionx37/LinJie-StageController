@@ -94,6 +94,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler", type=Path)
     parser.add_argument("--payload", type=Path, default=ROOT / "dist/LinJie-StageController")
+    parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
         "version"
@@ -101,7 +102,7 @@ def main():
     payload = args.payload.resolve()
     if not (payload / "LinJie-StageController.exe").is_file():
         raise RuntimeError("请先构建 Windows 程序")
-    release = ROOT / "release" / f"v{version}"
+    release = (args.output_dir or ROOT / "release" / f"v{version}").resolve()
     release.mkdir(parents=True, exist_ok=True)
     output = release / "install.exe"
     staging = ROOT / "build" / "installer" / f"v{version}"
@@ -137,8 +138,8 @@ def main():
     (release / "README.md").write_text(notes.replace("{{VERSION}}", version), encoding="utf-8")
     shutil.copyfile(ROOT / "LICENSE", release / "LICENSE")
     artifacts = [output]
-    portable = ROOT / "dist" / "LinJie-StageController-Windows.zip"
-    if portable.is_file() and payload == (ROOT / "dist/LinJie-StageController").resolve():
+    portable = payload.parent / "LinJie-StageController-Windows.zip"
+    if portable.is_file():
         destination = release / portable.name
         shutil.copyfile(portable, destination)
         artifacts.append(destination)

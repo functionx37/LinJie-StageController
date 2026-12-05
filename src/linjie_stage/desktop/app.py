@@ -1,10 +1,8 @@
 """Windows 应用入口；--worker 分支用于内置互动服务。"""
 
 import argparse
-import os
 import sys
 import time
-from collections import deque
 from pathlib import Path
 
 
@@ -16,10 +14,6 @@ def main():
     parser.add_argument("--qq", action="store_true")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--data-dir", type=Path)
-    parser.add_argument("--screenshot", type=Path)
-    parser.add_argument("--quit-after", type=int, default=0)
-    parser.add_argument("--no-service", action="store_true")
-    parser.add_argument("--diagnostics", type=Path)
     parser.add_argument("--health-worker", type=Path)
     args = parser.parse_args()
     if args.health_worker:
@@ -89,22 +83,7 @@ def main():
     controller.resetChanged.connect(
         lambda: health.close() if getattr(controller, "_closed", False) else None)
     health.mark("controller_ready")
-    service_ready_seen = False
-
-    def observe_service(event):
-        nonlocal service_ready_seen
-        service_ready_seen |= event.get("type") == "stage.snapshot"
-
-    controller.service.event.connect(observe_service)
     engine = QQmlApplicationEngine()
-    qml_warnings = deque(maxlen=100)
-
-    def report_warnings(warnings):
-        qml_warnings.extend(w.toString() for w in warnings)
-        if sys.stderr:
-            print("\n".join(w.toString() for w in warnings), file=sys.stderr)
-
-    engine.warnings.connect(report_warnings)
     engine.rootContext().setContextProperty("stage", controller)
     engine.rootContext().setContextProperty("decks", controller.player)
     engine.load(QUrl.fromLocalFile(str(qml / "Main.qml")))
@@ -146,50 +125,9 @@ def main():
         extend_displays.completed.connect(extended)
         QTimer.singleShot(0, extend_displays.start)
         app.aboutToQuit.connect(extend_displays.wait)
-    if not args.no_service:
-        QTimer.singleShot(300, controller.start_service)
+    QTimer.singleShot(300, controller.start_service)
     app.aboutToQuit.connect(controller.close)
     app.aboutToQuit.connect(health.close)
-    if args.diagnostics:
-
-        def diagnostics():
-            from linjie_stage.stage.document import write_json
-
-            write_json(
-                args.diagnostics,
-                {
-                    "service_ready": service_ready_seen,
-                    "screens": len(app.screens()),
-                    "output_window": controller.output_window is not None,
-                    "bot_state": controller.bot_state,
-                    "media_total": len(controller.catalog.entries),
-                    "media_ready": sum(
-                        "duration" in r and not r.get("error")
-                        for r in controller.catalog.entries.values()
-                    ),
-                    "media_thumbnails": sum(
-                        bool(r.get("thumbnail")) for r in controller.catalog.entries.values()
-                    ),
-                    "missing_media": sum(
-                        not r["available"] for r in controller.catalog.entries.values()
-                    ),
-                    "qml_warnings": list(qml_warnings),
-                    "playback": controller.player.diagnostics(),
-                    "data_directory": str(directory),
-                    "qml_cache": os.environ["QML_DISK_CACHE_PATH"],
-                    "temp_directory": os.environ["TEMP"],
-                },
-            )
-
-        app.aboutToQuit.connect(diagnostics)
-    if args.screenshot:
-
-        def capture():
-            window.grabWindow().save(str(args.screenshot.resolve()))
-
-        QTimer.singleShot(1500, capture)
-    if args.quit_after:
-        QTimer.singleShot(args.quit_after * 1000, app.quit)
     code = app.exec()
     # QML 先释放 context，避免 Python 对象析构后仍被绑定访问。
     import shiboken6

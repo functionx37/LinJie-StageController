@@ -6,6 +6,7 @@ Item {
     property bool rendering: true
     readonly property string pageUrl: stage.rafflePageUrl
     readonly property string payload: JSON.stringify(stage.interaction.stage ?? null)
+    readonly property bool hasRaffle: stage.interaction.stage != null
     readonly property real outputScale: Math.max(0.001, width / 1920)
 
     // Use the same CSS canvas as the original 1920-wide OBS browser source.
@@ -16,8 +17,9 @@ Item {
         height: Math.max(1, raffleLayer.height / raffleLayer.outputScale)
         scale: raffleLayer.outputScale
         transformOrigin: Item.TopLeft
-        // Keep the original page loaded while a preview or the output window is hidden.
-        active: raffleLayer.pageUrl.length > 0
+        // Start Chromium only when there is a raffle to show. Once loaded, retain
+        // the page through hidden previews and cleared raffles to preserve its state.
+        active: raffleLayer.pageUrl.length > 0 && (raffleLayer.hasRaffle || status === Loader.Ready)
         visible: raffleLayer.rendering
 
         sourceComponent: WebEngineView {

@@ -8,6 +8,7 @@ from linjie_stage.interaction.models import GroupMessage
 from linjie_stage.interaction.moderation import Moderator
 from linjie_stage.interaction.raffle import RaffleService
 from linjie_stage.interaction.storage import Repository
+from linjie_stage.interaction.voting import PollService
 
 logger = logging.getLogger(__name__)
 
@@ -20,9 +21,11 @@ class MessageProcessor:
         raffles: RaffleService,
         events: EventHub,
         moderator: Moderator,
+        polls: PollService | None = None,
     ):
         self.config, self.repo, self.raffles = config, repository, raffles
         self.events, self.moderator = events, moderator
+        self.polls = polls
         self._last_message: OrderedDict[str, int] = OrderedDict()
         self._moderation_slots = asyncio.Semaphore(8)
 
@@ -32,6 +35,8 @@ class MessageProcessor:
         if message.is_bot or not self.repo.permits(message.bot_id, message.group_id, now):
             return False
         if not self.repo.claim_message(message.dedup_key, now):
+            return False
+        if self.polls and self.polls.handle_message(message):
             return False
         hide_keyword = self.raffles.handle_message(
             message, use_group_filter=self.config.stage_use_raffle_group_filter

@@ -175,19 +175,123 @@ def close_owned_presentation(deck):
                 time.sleep(.05)
 
 
-def resume_media_players(players, pending):
+def resume_media_players(players, pending, attempts=None):
     """Keep resume requests until the native player reports playback, including busy errors."""
     for identity, player in players:
         if identity not in pending:
             continue
         try:
             state = int(player.State)
-            if state == 0:
+            if state in (0, 2):
                 pending.discard(identity)
-            elif state != 3:
+                if attempts is not None:
+                    attempts.pop(identity, None)
+            elif state == 1 and (attempts is None or
+                                 time.monotonic() - attempts.get(identity, 0) >= 1):
                 player.Play()
+                if attempts is not None:
+                    attempts[identity] = time.monotonic()
         except Exception:
             pass
+
+
+def slide_media(window, width, height, layouts, *, view=None, slide_id=None, players=None):
+    """Return media hit areas and native player state in slide-relative coordinates."""
+    rows = []
+    if window is None:
+        return rows
+    try:
+        if view is None:
+            view = window.View
+        if slide_id is None or slide_id not in layouts:
+            slide = view.Slide
+            current_id = int(slide.SlideID)
+            if slide_id is not None and slide_id != current_id:
+                return rows  # A transition must not cache the incoming layout under the old ID.
+            slide_id = current_id
+        if slide_id not in layouts:
+            layout = []
+            shapes = slide.Shapes
+            for index in range(1, shapes.Count + 1):
+                shape = shapes.Item(index)
+                if shape.Type == 16:
+                    try:
+                        duration = int(shape.MediaFormat.Length)
+                    except Exception as error:
+                        if office_busy(error):
+                            raise
+                        duration = 0  # Legacy media can play without exposing a seekable duration.
+                    try:
+                        volume = float(shape.MediaFormat.Volume)
+                    except Exception as error:
+                        if office_busy(error):
+                            raise
+                        volume = 1.0
+                    hidden = hide_when_stopped = False
+                    try:
+                        hidden = int(shape.Visible) == 0
+                        hide = int(shape.AnimationSettings.PlaySettings.HideWhileNotPlaying) == -1
+                        if int(shape.MediaType) == 2:  # ppMediaTypeSound: Hide During Show
+                            hidden = hidden or hide
+                        else:
+                            hide_when_stopped = hide
+                    except Exception as error:
+                        if office_busy(error):
+                            raise
+                    layout.append({
+                        "slideId": slide_id, "id": int(shape.Id),
+                        "x": float(shape.Left) / width, "y": float(shape.Top) / height,
+                        "width": float(shape.Width) / width,
+                        "height": float(shape.Height) / height,
+                        "duration": duration,
+                        "volume": volume,
+                        "hidden": hidden, "hideWhenStopped": hide_when_stopped,
+                    })
+            layouts[slide_id] = layout
+        for item in layouts[slide_id]:
+            try:
+                if players is None:
+                    player = view.Player(item["id"])
+                else:
+                    if item["id"] not in players:
+                        players[item["id"]] = view.Player(item["id"])
+                    player = players[item["id"]]
+            except Exception as error:
+                detail = getattr(error, "excepinfo", None)
+                code = (detail[5] if detail and len(detail) > 5
+                        else getattr(error, "hresult", None))
+                if code in (-2147024809, -2147188720):
+                    # Office can drop the outgoing player during a slide change.
+                    # Keep other controls and retry this shape on the next poll.
+                    continue
+                raise
+            try:
+                state, position = int(player.State), int(player.CurrentPosition)
+            except Exception as error:
+                if office_busy(error):
+                    raise
+                state, position = 3, 0
+            rows.append({**item, "state": state, "position": position})
+    except Exception as error:
+        if not (view_not_ready(error) or office_busy(error)):
+            raise
+    return rows
+
+
+def presentation_has_background_media(path):
+    """Find sound that can keep playing after its originating shape leaves the slide."""
+    if not zipfile.is_zipfile(path):
+        return False
+    with zipfile.ZipFile(path) as package:
+        for name in package.namelist():
+            if name.startswith("ppt/slides/slide") and name.endswith(".xml"):
+                slide = ElementTree.fromstring(package.read(name))
+                if any(node.tag.rsplit("}", 1)[-1] == "snd"
+                       or (node.tag.rsplit("}", 1)[-1] == "cMediaNode"
+                           and int(node.attrib.get("numSld", 1)) > 1)
+                       for node in slide.iter()):
+                    return True
+    return False
 
 
 def run_worker(server_name: str, directory: Path):
@@ -206,6 +310,7 @@ def run_worker(server_name: str, directory: Path):
             self.socket.disconnected.connect(self.shutdown)
             self.buffer = b""
             self.app = self.deck = self.window = None
+            self.view = None
             self.window_guard = None
             self.path = ""
             self.generation = 0
@@ -216,6 +321,14 @@ def run_worker(server_name: str, directory: Path):
             self.retry_commands = []
             self.active = False
             self.paused_media = set()
+            self.resume_attempts = {}
+            self.user_paused_media = set()
+            self.media_rows = []
+            self.media_layouts = {}
+            self.media_handles = {}
+            self.media_slide_id = None
+            self.has_background_media = False
+            self.slide_size = None
             self.resume_at = 0.0
             self.rows = []
             self._aspect = 16 / 9
@@ -248,12 +361,15 @@ def run_worker(server_name: str, directory: Path):
             while b"\n" in self.buffer:
                 line, self.buffer = self.buffer.split(b"\n", 1)
                 message = json.loads(line)
+                if self.retry_commands and message.get("action") in {"next", "previous", "media"}:
+                    self.retry_commands.append(message)
+                    continue
                 try:
                     self.command(message)
                 except Exception as error:
                     if (self.view_starting(error) or office_busy(error)) and message.get(
                         "action"
-                    ) == "open":
+                    ) in {"open", "next", "previous", "media"}:
                         self.retry_commands.append(message)
                     else:
                         self.send("error", generation=message.get("generation", self.generation),
@@ -283,8 +399,16 @@ def run_worker(server_name: str, directory: Path):
                 self.window_guard.close()
                 self.window_guard = None
             self.window = None
+            self.view = None
             self.hwnd = 0
             self.deck = None
+            self.media_rows = []
+            self.media_layouts.clear()
+            self.media_handles.clear()
+            self.media_slide_id = None
+            self.user_paused_media.clear()
+            self.resume_attempts.clear()
+            self.slide_size = None
 
         @staticmethod
         def signature(path):
@@ -335,6 +459,7 @@ def run_worker(server_name: str, directory: Path):
                 if snapshot is not None:
                     snapshot.unlink(missing_ok=True)
             signature = self.signature(working)
+            has_background_media = presentation_has_background_media(working)
             security = self.app.AutomationSecurity
             try:
                 self.app.AutomationSecurity = 3
@@ -356,6 +481,7 @@ def run_worker(server_name: str, directory: Path):
             self.working_path = working
             self.editor_signature = signature
             self.rows, self._aspect = rows, aspect
+            self.has_background_media = has_background_media
             if previous is not None:
                 try:
                     previous.unlink(missing_ok=True)
@@ -389,6 +515,7 @@ def run_worker(server_name: str, directory: Path):
                         if player.State == 0:  # ppPlaying
                             player.Pause()
                             self.paused_media.add(identity)
+                            self.resume_attempts.pop(identity, None)
                     except Exception:
                         pass
                 set_view_state(self.window.View, 2)
@@ -407,7 +534,7 @@ def run_worker(server_name: str, directory: Path):
             self.paused_media.intersection_update(
                 {identity for identity in self.paused_media if identity[0] == slide_id}
             )
-            resume_media_players(self.media_players(), self.paused_media)
+            resume_media_players(self.media_players(), self.paused_media, self.resume_attempts)
 
         def keep_running(self):
             # Office can pause a show after another desktop window takes focus.
@@ -416,7 +543,7 @@ def run_worker(server_name: str, directory: Path):
                     and self.window.View.State == 2):
                 for identity, player in self.media_players():
                     try:
-                        if player.State == 1:
+                        if player.State == 1 and identity not in self.user_paused_media:
                             self.paused_media.add(identity)
                     except Exception:
                         continue
@@ -480,6 +607,7 @@ def run_worker(server_name: str, directory: Path):
                         self.send("startup", stage="guard_unavailable", reason=str(error))
                     self.window_guard = guard
                     self.window = settings.Run()
+                self.view = self.window.View
                 self.send("startup", stage="run_returned",
                           intercepted=guard.intercepted if guard else 0,
                           first_shows=guard.shows if guard else 0,
@@ -567,25 +695,77 @@ def run_worker(server_name: str, directory: Path):
                         self.send("ended")
                 elif index > 1 or view.GetClickIndex() > 0:
                     view.Previous()
-                self.state()
+                self.state_after_input()
             elif action == "jump" and self.window is not None:
                 self.start_show(int(message["slide"]))
+            elif action == "media" and self.active and self.window is not None:
+                view = self.window.View
+                slide_id, shape_id = int(message["slideId"]), int(message["id"])
+                if int(view.Slide.SlideID) != slide_id:
+                    return  # A delayed seek must never control media on the next slide.
+                identity = (slide_id, shape_id)
+                player = next((player for key, player in self.media_players()
+                               if key == identity), None)
+                if player is None:
+                    return
+                operation = message["operation"]
+                self.paused_media.discard(identity)
+                self.resume_attempts.pop(identity, None)
+                if operation == "play":
+                    self.user_paused_media.discard(identity)
+                    set_view_state(view, 1)
+                    player.Play()
+                elif operation == "pause":
+                    self.user_paused_media.add(identity)
+                    player.Pause()
+                elif operation == "seek":
+                    player.CurrentPosition = max(0, int(message["value"]))
+                elif operation == "volume":
+                    shapes = view.Slide.Shapes
+                    for index in range(1, shapes.Count + 1):
+                        shape = shapes.Item(index)
+                        if int(shape.Id) == shape_id:
+                            level = max(0, min(1000, int(message["value"]))) / 1000
+                            shape.MediaFormat.Volume = level
+                            volume = float(shape.MediaFormat.Volume)
+                            for row in self.media_layouts.get(slide_id, []):
+                                if row["id"] == shape_id:
+                                    row["volume"] = volume
+                            break
+                self.state_after_input()
             elif action == "refresh" and self.deck is not None:
                 self.thumbnails = list(range(1, len(self.rows) + 1))
 
+        def state_after_input(self):
+            # The input has succeeded. A busy progress read must not queue that
+            # input again and turn one previous click into two backward steps.
+            try:
+                self.state()
+            except Exception as error:
+                if office_busy(error) or view_not_ready(error):
+                    self.send("heartbeat")
+                else:
+                    raise
+
         def state(self):
             if self.window is not None:
-                view = self.window.View
-                diagnostics = {}
-                if os.environ.get("LINJIE_PPT_DIAGNOSTICS") == "1":
-                    diagnostics = {"active": self.active, "viewState": int(view.State),
-                                   "pendingMedia": list(self.paused_media),
-                                   "media": [{"id": identity, "state": int(player.State),
-                                              "position": int(player.CurrentPosition)}
-                                             for identity, player in self.media_players()]}
-                self.send("state", index=int(view.Slide.SlideIndex),
-                          click=int(view.GetClickIndex()), count=int(self.deck.Slides.Count),
-                          **diagnostics)
+                view = self.view
+                index = int(view.Slide.SlideIndex)
+                slide_id = self.rows[index - 1]["id"]
+                if slide_id != self.media_slide_id:
+                    self.media_handles.clear()
+                    self.user_paused_media.clear()
+                    self.media_slide_id = slide_id
+                if self.slide_size is None:
+                    width = float(self.deck.PageSetup.SlideWidth)
+                    self.slide_size = width, width / self.aspect()
+                self.media_rows = slide_media(
+                    self.window, *self.slide_size, self.media_layouts,
+                    view=view, slide_id=slide_id, players=self.media_handles,
+                )
+                self.send("state", index=index,
+                          click=int(view.GetClickIndex()), count=len(self.rows),
+                          mediaControls=self.media_rows)
             else:
                 self.send("heartbeat")
 
@@ -611,7 +791,11 @@ def run_worker(server_name: str, directory: Path):
 
         def sync_file(self, now):
             snapshot = None
-            if now - self.editor_scan_at >= 5:
+            # SaveCopyAs and slide.Export run on Office's renderer thread. During
+            # embedded playback they can stall audio and deactivate the show.
+            if not (self.active and (self.has_background_media or self.media_rows)) and (
+                now - self.editor_scan_at >= 5
+            ):
                 self.editor_scan_at = now
                 snapshot = self.editor_snapshot(self.path)
             if snapshot is not None:
@@ -701,6 +885,7 @@ def run_worker(server_name: str, directory: Path):
                     self.scan_at = now
                     self.sync_file(now)
                 if (self.thumbnails and self.deck is not None
+                        and not (self.active and (self.has_background_media or self.media_rows))
                         and now - self.thumbnail_at >= (1 if self.active else .25)):
                     self.thumbnail_at = now
                     self.thumbnail()

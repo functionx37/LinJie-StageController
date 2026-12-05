@@ -49,12 +49,14 @@ class RaffleService:
         *,
         controlled_output: bool = False,
         check_start: Callable[[int], None] | None = None,
+        check_output: Callable[[], None] | None = None,
     ):
         self.repo = repository
         self.events = events
         self.now = now or (lambda: int(time.time() * 1000))
         self.controlled_output = controlled_output
         self.check_start = check_start
+        self.check_output = check_output
         self.random = secrets.SystemRandom()
 
     def get(self, raffle_id: str) -> Raffle:
@@ -216,6 +218,8 @@ class RaffleService:
             raise RaffleError("请先将这场抽奖输出到屏幕")
 
     def _open(self, raffle: Raffle, now: int, end: int, *, manual: bool = False) -> None:
+        if self.check_output is not None:
+            self.check_output()
         if self.check_start is not None:
             self.check_start(now)
         if not manual:
@@ -388,6 +392,8 @@ class RaffleService:
                 raffle.results.clear()
             case "screen":
                 if action.visible:
+                    if self.check_output is not None:
+                        self.check_output()
                     if self.controlled_output:
                         self._require(raffle, "pending", "open", "closed", "revealing", "done")
                         current = self.repo.on_screen()

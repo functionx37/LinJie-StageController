@@ -86,7 +86,17 @@ Item {
             model: stage.library
             clip: true
             spacing: 5
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { id: libraryScrollBar }
+            TapHandler {
+                acceptedButtons: Qt.LeftButton
+                onTapped: point => {
+                    if (libraryScrollBar.visible && point.position.x >= libraryScrollBar.x)
+                        return
+                    const position = files.mapToItem(files.contentItem, point.position.x, point.position.y)
+                    if (files.indexAt(position.x, position.y) < 0)
+                        stage.clearSelection()
+                }
+            }
 
             delegate: Rectangle {
                 id: card
@@ -160,7 +170,7 @@ Item {
                     preventStealing: true
                     cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                     onPressed: mouse => dragToken.prepare(cardMouse, mouse)
-                    onClicked: stage.selectMedia(media.path)
+                    onClicked: stage.toggleMediaSelection(media.path)
                     onReleased: dragToken.finish()
                     onCanceled: dragToken.Drag.cancel()
                 }

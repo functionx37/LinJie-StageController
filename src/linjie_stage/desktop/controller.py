@@ -13,6 +13,7 @@ from linjie_stage.stage.media import IMAGE_EXTENSIONS, MEDIA_FILTER, media_kind,
 from linjie_stage.stage.models import Cue, PlaybackOverrides, RundownEntry
 from linjie_stage.stage.rundown import step
 
+from .audio_levels import AudioMatch
 from .file_picker import MediaPicker
 from .media import MediaCatalog, MediaRows
 from .output import OutputGuard
@@ -23,6 +24,7 @@ from .service import InteractionClient
 from .settings import Settings
 from .slides import SLIDE_EXTENSIONS, SLIDE_FILTER, SlideImageImporter
 from .task_view import TaskViewGuard
+from .voting import PollDesk
 
 
 class Controller(QObject):
@@ -46,6 +48,15 @@ class Controller(QObject):
         self._shutdown_state = {"busy": False, "finished": False, "phase": "", "progress": -1.0}
         self.document = ShowDocument(directory / "show.json")
         self.settings = Settings(directory)
+        self.audio_match = AudioMatch(directory, self)
+        self.audio_match.matched.connect(self._apply_audio_match)
+        self.audio_match.failed.connect(self.toast)
+        self.audio_match.failed.connect(self.changed)
+        self.audio_match.manualChanged.connect(self.changed)
+        self._volume_revision = 0
+        self._play_revision = 0
+        self._preview_revision = 0
+        self._audio_undo = None
         self.slide_importer = SlideImageImporter(directory, self)
         self.slide_importer.changed.connect(self.changed)
         self.slide_importer.failed.connect(self.toast)
@@ -65,6 +76,8 @@ class Controller(QObject):
         self.player = Playback(honor_end_modes=True)
         self.player.ready.connect(self._media_ready)
         self.preview_player = Playback()
+        self.player.media_resolver = self.audio_match.cache.resolve
+        self.preview_player.media_resolver = self.audio_match.cache.resolve
         self._preview_device_id = self.settings.data.get("preview_audio_device", "")
         self.media_devices = QMediaDevices(self)
         self.media_devices.audioOutputsChanged.connect(self._refresh_audio_outputs)
@@ -105,6 +118,7 @@ class Controller(QObject):
         self._selected_screen = None
         self._output_device_id = ""
         self.raffle_stage = None
+        self.poll_stage = None
         self.raffles = []
         self.groups_seen = []
         self.bot_state = "stopped"
@@ -116,6 +130,7 @@ class Controller(QObject):
         self.service.error.connect(self.toast)
         self.service.rafflesChanged.connect(self._raffles)
         self.raffle_desk = RaffleDesk(self.service, self.toast)
+        self.poll_desk = PollDesk(self.service, self.toast)
         QGuiApplication.instance().screenRemoved.connect(self._screen_removed)
         QGuiApplication.instance().screenAdded.connect(self._screen_added)
         for screen in QGuiApplication.screens():
@@ -250,6 +265,16 @@ class Controller(QObject):
     def raffleDesk(self):
         return self.raffle_desk
 
+    @Property(QObject, constant=True)
+    def pollDesk(self):
+        return self.poll_desk
+
+    @Property(str, notify=interactionChanged)
+    def pollPageUrl(self):
+        if not self.service.ready:
+            return ""
+        return f"http://127.0.0.1:{self.service.port}/stage/voting/index.html"
+
     @Property(str, notify=interactionChanged)
     def rafflePageUrl(self):
         if not self.service.ready:
@@ -266,6 +291,7 @@ class Controller(QObject):
                 "mediaKind": media_kind(cue.path),
                 "title": cue.title,
                 "entryId": self.selected_entry_id,
+                "volumeBusy": cue.path in self.audio_match._preparing,
             }
         return {"kind": "none", "id": "", "title": ""}
 
@@ -273,6 +299,110 @@ class Controller(QObject):
         if self.selected_entry_id:
             return self.document.show.resolve(self.selected_entry_id)
         return self.document.show.find(self.selected_id)
+
+    @Property(QObject, constant=True)
+    def audioMatch(self):
+        return self.audio_match
+
+    @Slot()
+    def openAudioMatch(self):
+        items = []
+        for path in sorted(self.document.library_paths(),
+                           key=lambda p: (natural_name(Path(p).name), p.casefold(), p)):
+            if media_kind(path) == "image":
+                continue
+            cue = next((c for c in self.document.show.assets if c.path == path), None)
+            items.append({"path": path, "title": cue.title if cue else Path(path).stem,
+                          "volume": cue.volume if cue else 1.0, "kind": media_kind(path)})
+        self._audio_undo = None
+        self.audio_match.open(items)
+
+    @Slot()
+    def startAudioMatch(self):
+        if self.show_state == "running" and self.player.playing and not self._ppt_mode:
+            self.toast.emit("请先暂停当前素材，再匹配音量")
+            return
+        self.audio_match.start()
+
+    def _apply_audio_match(self, result):
+        from linjie_stage.stage.media import fingerprint
+
+        if self.show_state == "running" and self.player.playing and not self._ppt_mode:
+            self.audio_match.phase = "choose"
+            self.audio_match.message = "当前正在播放，请暂停后重新开始匹配"
+            return
+        show, count, failed = self.document.show, 0, len(result["errors"])
+        undo = {"assets": {}, "entries": {}, "standby": show.standby_volume}
+        paths = self.document.library_paths()
+        for path, matched in result["values"].items():
+            try:
+                if path not in paths or fingerprint(path) != matched["key"]:
+                    failed += 1
+                    continue
+            except OSError:
+                failed += 1
+                continue
+            cue = show.asset(path)
+            undo["assets"][cue.id] = cue.volume
+            cue.volume = matched["volume"]
+            for entry in show.order:
+                if entry.asset_id == cue.id and entry.overrides.volume != 0:
+                    undo["entries"][entry.id] = entry.overrides.volume
+                    entry.overrides.volume = None
+            if show.standby == path:
+                show.standby_volume = cue.volume
+            count += 1
+        self._audio_undo = undo if count else None
+        self._commit()
+        self.audio_match.complete(count, failed, result["limited"])
+
+    @Slot()
+    def undoAudioMatch(self):
+        if not self._audio_undo:
+            return
+        show, undo = self.document.show, self._audio_undo
+        for cue_id, volume in undo["assets"].items():
+            cue = show.find(cue_id)
+            if cue:
+                cue.volume = volume
+        for entry_id, volume in undo["entries"].items():
+            entry = show.entry(entry_id)
+            if entry:
+                entry.overrides.volume = volume
+        show.standby_volume = undo["standby"]
+        self._audio_undo = None
+        self._commit()
+        self.audio_match.message = "已恢复匹配前的音量。"
+        self.audio_match.changed.emit()
+
+    @Property(bool, notify=changed)
+    def canUndoAudioMatch(self):
+        return self._audio_undo is not None
+
+    def _prepare_cue_audio(self, cue, entry_id, done):
+        """Rebuild a missing playback copy after moving a show or clearing caches."""
+        if (media_kind(cue.path) == "image"
+                or cue.volume <= self.audio_match.cache.resolve(cue.path)[1]):
+            return False
+        self.toast.emit("正在准备放大播放，完成后会自动继续")
+
+        def prepared(actual):
+            if getattr(self, "_closed", False):
+                return
+            current = (self.document.show.resolve(entry_id) if entry_id
+                       else self.document.show.find(cue.id))
+            if not current or current.path != cue.path or current.volume != cue.volume:
+                return
+            if actual != current.volume:
+                if entry_id:
+                    self.document.show.entry(entry_id).overrides.volume = actual
+                else:
+                    self.document.show.find(cue.id).volume = actual
+                self.document.commit()
+            done()
+
+        self.audio_match.ensure(cue.path, cue.volume, prepared)
+        return True
 
     @Property(QObject, constant=True)
     def previewPlayer(self):
@@ -329,7 +459,13 @@ class Controller(QObject):
     @Property("QVariantMap", notify=changed)
     def pptInfo(self):
         return {"slides": self.ppt.rows, "index": self.ppt.index, "click": self.ppt.click,
-                "busy": self.ppt.busy, "ready": self.ppt.ready, "aspect": self.ppt.aspect}
+                "busy": self.ppt.busy, "ready": self.ppt.ready, "aspect": self.ppt.aspect,
+                "media": getattr(self.ppt, "media", [])}
+
+    @Slot(int, int, str, int)
+    def pptMediaControl(self, slide_id, shape_id, operation, value):
+        if self._ppt_mode and not self._ppt_overlay:
+            self.ppt.control_media(slide_id, shape_id, operation, value)
 
     def _ppt_changed(self):
         self.changed.emit()
@@ -371,6 +507,7 @@ class Controller(QObject):
 
     @Slot(int)
     def showPptSlide(self, index):
+        self._play_revision += 1
         if not self._ppt_mode:
             self._ppt_anchor = self.current_id
         self._ppt_enter_pending = True
@@ -395,6 +532,7 @@ class Controller(QObject):
         self.changed.emit()
 
     def _finish_show(self):
+        self._play_revision += 1
         self._leave_ppt()
         self.show_state = "finished"
         self._ppt_on_screen = False
@@ -500,6 +638,7 @@ class Controller(QObject):
             else {},
             "raffles": self.raffles,
             "stage": self.raffle_stage,
+            "poll": self.poll_stage,
             "comments": self.comments_enabled,
             "groups": self.groups_seen,
         }
@@ -542,16 +681,40 @@ class Controller(QObject):
         cue = self.document.show.resolve(item_id) if entry else self.document.show.find(item_id)
         if not cue:
             return
+        self._preview_revision += 1
+        revision = self._preview_revision
         same = self.selected_id == cue.id and self.preview_player.cue is not None
         self.selected_id = cue.id
         self.selected_entry_id = entry.id if entry else ""
         self.changed.emit()
+        def resume_preview():
+            if (revision == self._preview_revision and self.selected_id == cue.id
+                    and self.selected_entry_id == (entry.id if entry else "")):
+                self.select(item_id)
+
+        if self._prepare_cue_audio(cue, entry.id if entry else "", resume_preview):
+            self.preview_player.reset()
+            return
         if not same:
             self.preview_player.set_volume(0)
             self.preview_player.reset()
             self.preview_player.play(cue.model_copy(update={"fade": 0}), resume=False)
         else:
             self.preview_player.update_cue(cue.model_copy(update={"fade": 0}))
+
+    @Slot(str)
+    def toggleMediaSelection(self, path):
+        cue = self._selected_cue()
+        if not self.selected_entry_id and cue and cue.path == path:
+            self.clearSelection()
+        else:
+            self.selectMedia(path)
+
+    @Slot()
+    def clearSelection(self):
+        self.selected_id = self.selected_entry_id = ""
+        self.preview_player.reset()
+        self.changed.emit()
 
     @Slot(str)
     def selectMedia(self, path):
@@ -573,6 +736,7 @@ class Controller(QObject):
 
     @Slot()
     def stopPreview(self):
+        self._preview_revision += 1
         if self.preview_player.playing:
             self.preview_player.pause()
 
@@ -687,6 +851,15 @@ class Controller(QObject):
         self.select(entry.id)
 
     @Slot()
+    def addSelectedOrAllMedia(self):
+        cue = self._selected_cue()
+        if cue and not self.selected_entry_id and cue.path in self.document.library_paths():
+            self.document.show.order.append(RundownEntry(asset_id=cue.id))
+            self._commit()
+        else:
+            self.addAllMedia()
+
+    @Slot()
     def addAllMedia(self):
         paths = sorted(
             self.document.library_paths(),
@@ -707,6 +880,26 @@ class Controller(QObject):
         except ValueError:
             self.toast.emit("设置值无效")
             return
+        if field == "volume":
+            self._volume_revision += 1
+            revision = self._volume_revision
+            selected_id, entry_id = self.selected_id, self.selected_entry_id
+            if (media_kind(cue.path) != "image"
+                    and updated.volume > self.audio_match.cache.resolve(cue.path)[1]):
+                self.toast.emit("正在准备放大播放…")
+
+                def prepared(actual):
+                    if (revision != self._volume_revision or selected_id != self.selected_id
+                            or entry_id != self.selected_entry_id
+                            or not self._selected_cue()
+                            or self._selected_cue().path != cue.path):
+                        return
+                    if actual < updated.volume - 0.001:
+                        self.toast.emit("为避免声音失真，已限制到可用的放大量")
+                    self.edit("volume", actual)
+
+                self.audio_match.ensure(cue.path, updated.volume, prepared)
+                return
         entry = self.document.show.entry(self.selected_entry_id)
         if entry and field != "name":
             entry.overrides = entry.overrides.model_copy(update={field: getattr(updated, field)})
@@ -738,11 +931,19 @@ class Controller(QObject):
 
     @Slot(str)
     def playCue(self, cue_id):
+        self._play_revision += 1
+        revision = self._play_revision
         found = self.document.show.resolve(cue_id)
         if found and self.catalog.entries.get(found.path, {}).get("error"):
             self.toast.emit("素材无法读取，请检查文件或选择其他编码")
             return
         if not found:
+            return
+        def resume_play():
+            if revision == self._play_revision:
+                self.playCue(cue_id)
+
+        if self._prepare_cue_audio(found, cue_id, resume_play):
             return
         was_ppt = self._ppt_mode
         previous_overlay = self._ppt_overlay
@@ -834,6 +1035,7 @@ class Controller(QObject):
 
     @Slot()
     def standby(self):
+        self._play_revision += 1
         if self._ppt_mode:
             if self._ppt_overlay == "standby":
                 self._ppt_overlay = ""
@@ -851,10 +1053,12 @@ class Controller(QObject):
 
     @Slot(str)
     def setOutput(self, mode):
+        self._play_revision += 1
         self.player.set_output(mode)
 
     @Slot()
     def black(self):
+        self._play_revision += 1
         if self._ppt_mode:
             if self._ppt_overlay == "black":
                 self._ppt_overlay = self._ppt_previous_overlay
@@ -1086,12 +1290,16 @@ class Controller(QObject):
         elif kind == "raffle.updated":
             self.raffle_stage = payload["stage"]
             self.interactionChanged.emit()
+        elif kind == "poll.updated":
+            self.poll_stage = payload["stage"]
+            self.interactionChanged.emit()
         elif kind == "group.changed":
             self.group_link = payload
             self.interactionChanged.emit()
         elif kind == "stage.snapshot":
             self.group_link = payload.get("group", {})
             self.raffle_stage = payload["raffle"]
+            self.poll_stage = payload.get("poll")
             self.interactionChanged.emit()
         elif kind == "raffle.error":
             self.toast.emit(payload["message"])
@@ -1131,6 +1339,7 @@ class Controller(QObject):
         if self.output_guard:
             self.output_guard.close()
         self.slide_importer.close()
+        self.audio_match.close()
         self.catalog.close()
         self.raffle_desk.close()
         self.player.close()

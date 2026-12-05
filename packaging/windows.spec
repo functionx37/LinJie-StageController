@@ -37,7 +37,7 @@ data += [(str(root / 'src/linjie_stage/desktop/assets'), 'linjie_stage/desktop/a
 data += collect_data_files('nonebot')
 a = Analysis([str(root / 'desktop.py')], pathex=[str(root/'src')],
              binaries=[], datas=data, hiddenimports=hidden,
-             hookspath=[], runtime_hooks=[], excludes=['PySide6.QtPdf',
+             hookspath=[str(root / 'packaging/hooks')], runtime_hooks=[], excludes=['PySide6.QtPdf',
                  'PySide6.QtPdfWidgets','PySide6.Qt3DCore','PySide6.QtCharts',
                  'tkinter','IPython','pytest'], noarchive=False)
 # Qt 使用 Windows 的 ICU 接口；不分发构建环境中其他软件的同名 DLL。

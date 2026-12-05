@@ -15,6 +15,8 @@ from fastapi.staticfiles import StaticFiles
 from linjie_stage.application.runtime import StageRuntime
 from linjie_stage.interaction.models import RaffleAction, RaffleSettings
 from linjie_stage.interaction.raffle import RaffleError
+from linjie_stage.interaction.voting import PollError
+from linjie_stage.interaction.voting_models import PollAction, PollSettings
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -26,7 +28,7 @@ class StageRoute(APIRoute):
         async def handle(request):
             try:
                 return await handler(request)
-            except RaffleError as error:
+            except (RaffleError, PollError) as error:
                 return JSONResponse(status_code=409, content={"detail": str(error)})
 
         return handle
@@ -45,6 +47,7 @@ def install_api(app: FastAPI, runtime: StageRuntime) -> None:
 
     web = Path(__file__).parent / "web"
     app.mount("/stage/raffle", StaticFiles(directory=web / "raffle"), name="raffle-display")
+    app.mount("/stage/voting", StaticFiles(directory=web / "voting"), name="voting-display")
 
     @app.get("/stage/danmaku", include_in_schema=False)
     async def danmaku_layer():
@@ -115,6 +118,37 @@ def install_api(app: FastAPI, runtime: StageRuntime) -> None:
     async def raffle_action(raffle_id: str, action: RaffleAction):
         raffle = runtime.raffles.command(raffle_id, action)
         return runtime.raffles.detail(raffle.id)
+
+    @router.get("/polls")
+    async def list_polls():
+        return runtime.polls.list_polls()
+
+    @router.post("/polls", status_code=201)
+    async def create_poll(settings: PollSettings):
+        record = runtime.polls.create(settings)
+        return runtime.polls.detail(record.id)
+
+    @router.delete("/polls", status_code=204)
+    async def clear_polls():
+        runtime.polls.clear()
+
+    @router.get("/polls/{poll_id}")
+    async def get_poll(poll_id: str):
+        return runtime.polls.detail(poll_id)
+
+    @router.put("/polls/{poll_id}")
+    async def update_poll(poll_id: str, settings: PollSettings):
+        runtime.polls.update(poll_id, settings)
+        return runtime.polls.detail(poll_id)
+
+    @router.delete("/polls/{poll_id}", status_code=204)
+    async def delete_poll(poll_id: str):
+        runtime.polls.delete(poll_id)
+
+    @router.post("/polls/{poll_id}/actions")
+    async def poll_action(poll_id: str, action: PollAction):
+        record = runtime.polls.command(poll_id, action)
+        return runtime.polls.detail(record.id)
 
     app.include_router(router)
 

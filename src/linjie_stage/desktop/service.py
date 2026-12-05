@@ -207,7 +207,7 @@ class InteractionClient(QObject):
                         return
                     if report_error is None or report_error():
                         detail = payload.get("detail", "互动服务暂不可用")
-                        self.error.emit(detail if isinstance(detail, str) else "请检查抽奖设置")
+                        self.error.emit(detail if isinstance(detail, str) else "请检查活动设置")
                 else:
                     ok = True
                     if callback:

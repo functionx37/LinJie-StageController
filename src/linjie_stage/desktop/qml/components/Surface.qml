@@ -75,13 +75,19 @@ Rectangle {
         z: 3
         rendering: surface.rendering
     }
+    VotingLayer {
+        anchors.fill: parent
+        z: 4
+        rendering: surface.rendering
+    }
     Image {
+        objectName: "groupQrOverlay"
         anchors.centerIn: parent
         readonly property real side: Math.min(parent.width, parent.height) * 0.85
         width: side; height: side
         source: stage.preferences.qrUrl
         z: 2
-        visible: stage.preferences.qrVisible && !surface.blackedOut
+        visible: stage.preferences.qrVisible
         cache: false
         fillMode: Image.PreserveAspectFit
     }

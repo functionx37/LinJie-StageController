@@ -18,7 +18,7 @@ class Cue(BaseModel):
     name: str = ""
     # 图片由 GO 触发结束动作；音视频自然结束时执行 ppt/next，hold 停留，loop 循环。
     mode: Literal["ppt", "next", "hold", "loop"] = "ppt"
-    volume: float = Field(default=1, ge=0, le=1)
+    volume: float = Field(default=1, ge=0, le=16, allow_inf_nan=False)
     # 兼容旧节目文件；淡入与图片定时功能已移除。
     fade: float = Field(default=0, ge=0, le=10)
     image_duration: float = Field(default=0, ge=0, le=86400)
@@ -45,7 +45,7 @@ class MediaSource(BaseModel):
 class PlaybackOverrides(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["ppt", "next", "hold", "loop"] | None = None
-    volume: float | None = Field(default=None, ge=0, le=1)
+    volume: float | None = Field(default=None, ge=0, le=16, allow_inf_nan=False)
     fade: float | None = Field(default=None, ge=0, le=10)
     image_duration: float | None = Field(default=None, ge=0, le=86400)
 
@@ -68,7 +68,7 @@ class Show(BaseModel):
     main_slides: str = ""
     standby: str = ""
     standby_source: str = ""
-    standby_volume: float = Field(default=1, ge=0, le=1)
+    standby_volume: float = Field(default=1, ge=0, le=16, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def valid_order(self):

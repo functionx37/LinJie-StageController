@@ -46,6 +46,11 @@ Item {
                     wheel.accepted = true
                 }
             }
+            PptMediaControls {
+                objectName: "pptMediaControls"
+                anchors.fill: parent
+                z: 11
+            }
         }
         Transport {
             id: transport

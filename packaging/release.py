@@ -15,7 +15,7 @@ if not (target / "LinJie-StageController.exe").is_file():
     raise RuntimeError("请先完成 Windows 打包")
 for name in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
     shutil.copyfile(root / name, target / name)
-shutil.copytree(root / "docs", target / "docs", dirs_exist_ok=True)
+shutil.copytree(root / "docs/images", target / "docs/images", dirs_exist_ok=True)
 for pattern in (
     "pyside6*.dist-info",
     "shiboken6*.dist-info",
@@ -35,7 +35,7 @@ if args.no_archive:
     print(target)
     raise SystemExit(0)
 archive = target.parent / "LinJie-StageController-Windows.zip"
-with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
     for file in sorted(target.rglob("*")):
         relative = file.relative_to(target)
         owned = {

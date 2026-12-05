@@ -25,6 +25,14 @@ htmlcov/
 coverage.xml
 junit.xml
 
+# Local development instructions, notes and one-off checks
+AGENTS.md
+/docs/*.md
+/packaging/benchmark_*.py
+/packaging/check_*.py
+*.prof
+*.pstats
+
 # Local credentials
 .env
 .env.*

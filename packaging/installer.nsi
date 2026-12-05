@@ -17,7 +17,7 @@ OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\LinJie-StageController"
 InstallDirRegKey HKCU "${APP_KEY}" "InstallLocation"
 RequestExecutionLevel user
-SetCompressor /SOLID zlib
+SetCompressor /SOLID lzma
 SetDatablockOptimize on
 ; SetupUI verifies the embedded SHA-256 footer when installation starts.
 CRCCheck off

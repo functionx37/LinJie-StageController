@@ -89,6 +89,8 @@ class Playback(QObject):
         self.standby_path = ""
         self.standby_volume = 1.0
         self.image_resolver = lambda path: path
+        self.media_resolver = lambda path: (path, 1.0)
+        self._source_gains = [1.0, 1.0]
         self.load_timer = QTimer(self)
         self.load_timer.setSingleShot(True)
         self.load_timer.setInterval(15000)
@@ -106,7 +108,8 @@ class Playback(QObject):
                 if self.monitor_sinks[i] is not None else None
             )
         self.frame_timer = QTimer(self)
-        self.frame_timer.setInterval(16)
+        # No video is loaded yet. Avoid waking both decks 60 times per second at idle.
+        self.frame_timer.setInterval(250)
         self.frame_timer.timeout.connect(self._drain_frames)
         self.frame_timer.start()
         self.timer = QTimer(self)
@@ -318,6 +321,11 @@ class Playback(QObject):
         if not display:
             self.error.emit("图片正在解析或无法读取，请查看素材状态")
             return False
+        source_path, source_gain = ((cue.path, 1.0) if kind == "image"
+                                    else self.media_resolver(cue.path))
+        if kind != "image" and cue.volume > source_gain + 0.000001:
+            self.error.emit("放大播放尚未准备好，请重新匹配音量")
+            return False
         self.load_timer.stop()
         old = self.active
         self.active = 0 if old != 0 else 1
@@ -340,6 +348,9 @@ class Playback(QObject):
             "opacity": 0.0,
             "volume": cue.volume,
         }
+        self._source_gains[self.active] = source_gain
+        if kind == "video":
+            self.frame_timer.setInterval(16)
         self._waiting = kind != "image"
         self._invalidate_slot(self.active)
         self._received[self.active] = self._consumed[self.active] = 0
@@ -353,7 +364,7 @@ class Playback(QObject):
         self.audio[self.active].setVolume(0)
         if self._waiting:
             self.load_timer.start()
-            self.players[self.active].setSource(QUrl.fromLocalFile(cue.path))
+            self.players[self.active].setSource(QUrl.fromLocalFile(source_path))
             # 同一槽重播相同文件时 Qt 不会再次发 durationChanged / LoadedMedia。
             self.duration = self.players[self.active].duration()
             if self.duration:
@@ -381,6 +392,9 @@ class Playback(QObject):
             self.monitors[self.previous_slot].pause()
             self.layers[self.previous_slot]["opacity"] = 0.0
         self.previous_slot = -1
+        # The previous decoder is paused now; image/audio playback needs no video polling.
+        self.frame_timer.setInterval(
+            16 if self.active >= 0 and self.layers[self.active]["kind"] == "video" else 250)
         self._volumes()
         if self.active >= 0:
             self._sync_monitor(self.active)
@@ -391,6 +405,7 @@ class Playback(QObject):
         for i, audio in enumerate(self.audio):
             gain = self.layers[i]["opacity"] * self.master_volume
             gain *= self.layers[i]["volume"]
+            gain /= self._source_gains[i]
             audio.setMuted(self.muted)
             audio.setVolume(gain if self.output not in ("black", "blank") else 0)
 
@@ -566,6 +581,12 @@ class Playback(QObject):
             and self.cue.path == cue.path
             and self._content_mode == "show"
         ):
+            if media_kind(cue.path) != "image":
+                path, gain = self.media_resolver(cue.path)
+                if (self.players[self.active].source() != QUrl.fromLocalFile(path)
+                        or gain != self._source_gains[self.active]):
+                    self.play(cue, self.position, self.playing, self._content_mode)
+                    return
             self.cue = cue.model_copy(deep=True)
             self.layers[self.active]["volume"] = cue.volume
             if self.honor_end_modes and media_kind(cue.path) != "image":
@@ -591,6 +612,7 @@ class Playback(QObject):
     def reset(self):
         """清空素材预览，避免不可读取的新选择仍显示旧素材。"""
         self.load_timer.stop()
+        self.frame_timer.setInterval(250)
         for monitor in self.monitors:
             monitor.stop()
             monitor.setSource(QUrl())

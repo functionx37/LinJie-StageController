@@ -5,9 +5,6 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from os.path import normcase
 from pathlib import Path
 
-import av
-from PIL import Image, ImageOps
-from pillow_heif import register_heif_opener
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QImageReader
 
@@ -20,10 +17,6 @@ from linjie_stage.stage.media import (
     natural_name,
     scan_directory,
 )
-
-register_heif_opener()
-av.logging.restore_default_callback()
-
 
 READ_ERROR = "无法读取：文件可能损坏、未复制完成或编码不支持"
 
@@ -60,6 +53,11 @@ def inspect_media(path: str, cache: Path, key: str) -> dict | None:
                     raise ValueError("无法读取 SVG")
                 info["thumbnail"] = str(thumb)
             else:
+                from PIL import Image, ImageOps
+                from pillow_heif import register_heif_opener
+
+                # Keep Pillow's format detection (also for files with a renamed extension).
+                register_heif_opener()
                 with Image.open(path) as original:
                     image = ImageOps.exif_transpose(original).convert("RGBA")
                 info["width"], info["height"] = image.size
@@ -68,6 +66,11 @@ def inspect_media(path: str, cache: Path, key: str) -> dict | None:
                     image.save(display)
                     info["display"] = str(display)
         else:
+            import av
+
+            # Thumbnail workers need FFmpeg only on a cache miss. In particular,
+            # opening the desktop must not load a second media backend on the GUI thread.
+            av.logging.restore_default_callback()
             with av.open(path, timeout=8) as container:
                 info["duration"] = int((container.duration or 0) / 1000)
                 video = next(iter(container.streams.video), None)

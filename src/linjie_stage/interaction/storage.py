@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from linjie_stage.interaction.models import Entrant, Raffle
+from linjie_stage.interaction.voting_models import Poll
 
 
 class Repository:
@@ -31,6 +32,14 @@ class Repository:
                 key TEXT PRIMARY KEY, received_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS received_at_idx ON received_messages(received_at);
+            CREATE TABLE IF NOT EXISTS polls (
+                id TEXT PRIMARY KEY, document TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS poll_ballots (
+                poll_id TEXT REFERENCES polls(id) ON DELETE CASCADE,
+                participant_id TEXT NOT NULL, code TEXT NOT NULL,
+                PRIMARY KEY(poll_id, participant_id, code)
+            );
         """)
 
     def activate_group(self, bot: str, group: str, expires: int):
@@ -38,6 +47,84 @@ class Repository:
             self.db.execute(
                 "INSERT OR REPLACE INTO active_group VALUES(1,?,?,?)", (bot, group, expires)
             )
+
+    def polls(self) -> list[Poll]:
+        return [Poll.model_validate_json(row[0], context={"legacy_poll": True}) for row in
+                self.db.execute("SELECT document FROM polls ORDER BY rowid DESC")]
+
+    def poll(self, poll_id: str) -> Poll | None:
+        row = self.db.execute("SELECT document FROM polls WHERE id=?", (poll_id,)).fetchone()
+        return Poll.model_validate_json(row[0], context={"legacy_poll": True}) if row else None
+
+    def save_poll(self, poll: Poll, *, reset: bool = False, screen: bool | None = None):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO polls VALUES(?,?) ON CONFLICT(id) DO UPDATE "
+                "SET document=excluded.document", (poll.id, poll.model_dump_json()))
+            if reset:
+                self.db.execute("DELETE FROM poll_ballots WHERE poll_id=?", (poll.id,))
+            if screen is True:
+                self.db.execute("INSERT OR REPLACE INTO metadata VALUES('poll_on_screen',?)",
+                                (poll.id,))
+            elif screen is False:
+                self.db.execute("DELETE FROM metadata WHERE key='poll_on_screen' AND value=?",
+                                (poll.id,))
+
+    def poll_screen(self) -> str | None:
+        row = self.db.execute("SELECT value FROM metadata WHERE key='poll_on_screen'").fetchone()
+        return row[0] if row else None
+
+    def delete_poll(self, poll_id: str):
+        with self.db:
+            self.db.execute("DELETE FROM polls WHERE id=?", (poll_id,))
+            self.db.execute("DELETE FROM metadata WHERE key='poll_on_screen' AND value=?",
+                            (poll_id,))
+
+    def clear_polls(self):
+        with self.db:
+            self.db.execute("DELETE FROM polls")
+            self.db.execute("DELETE FROM metadata WHERE key='poll_on_screen'")
+
+    def migrate_poll_numbering(self, poll: Poll, mapping: dict[str, str] | None = None):
+        """Preserve choices when upgrading a legacy numbering scheme."""
+        with self.db:
+            if mapping is None and poll.settings.numbering == "number":
+                mapping = {str(i): str(i + 1) for i in range(len(poll.settings.options))}
+            if mapping:
+                ballots = self.db.execute(
+                    "SELECT participant_id, code FROM poll_ballots WHERE poll_id=? ORDER BY rowid",
+                    (poll.id,)).fetchall()
+                self.db.execute("DELETE FROM poll_ballots WHERE poll_id=?", (poll.id,))
+                self.db.executemany("INSERT INTO poll_ballots VALUES(?,?,?)", [
+                    (poll.id, participant, mapping[code])
+                    for participant, code in ballots])
+            poll.numbering_version = 2
+            self.db.execute("UPDATE polls SET document=? WHERE id=?",
+                            (poll.model_dump_json(), poll.id))
+
+    def ballot(self, poll_id: str, participant: str) -> set[str]:
+        return set(self.ordered_ballot(poll_id, participant))
+
+    def ordered_ballot(self, poll_id: str, participant: str) -> list[str]:
+        return [row[0] for row in self.db.execute(
+            "SELECT code FROM poll_ballots WHERE poll_id=? AND participant_id=? ORDER BY rowid",
+            (poll_id, participant))]
+
+    def set_ballot(self, poll_id: str, participant: str, codes: list[str] | set[str]):
+        ordered = sorted(codes) if isinstance(codes, set) else list(dict.fromkeys(codes))
+        with self.db:
+            self.db.execute("DELETE FROM poll_ballots WHERE poll_id=? AND participant_id=?",
+                            (poll_id, participant))
+            self.db.executemany("INSERT INTO poll_ballots VALUES(?,?,?)",
+                                [(poll_id, participant, code) for code in ordered])
+
+    def poll_counts(self, poll_id: str) -> tuple[dict, int]:
+        counts = dict(self.db.execute(
+            "SELECT code, COUNT(*) FROM poll_ballots WHERE poll_id=? GROUP BY code", (poll_id,)))
+        people = self.db.execute(
+            "SELECT COUNT(DISTINCT participant_id) FROM poll_ballots WHERE poll_id=?",
+            (poll_id,)).fetchone()[0]
+        return counts, people
 
     def active_group(self, now: int) -> dict:
         row = self.db.execute(
