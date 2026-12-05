@@ -37,6 +37,7 @@ class Playback(QObject):
     ended = Signal(str)
     error = Signal(str)
     ready = Signal()
+    slotReset = Signal(int)
 
     def __init__(self, *, honor_end_modes=False):
         super().__init__()
@@ -61,6 +62,7 @@ class Playback(QObject):
         self._monitor_sync_at = 0.0
         self._watched_sinks = [None, None]
         self._monitor_waiting = [False, False]
+        self._monitor_received = [False, False]
         self._sample_signatures = [None, None]
         self._frame_formats = [{}, {}]
         self.fault = ""
@@ -141,6 +143,25 @@ class Playback(QObject):
             signal.connect(deliver, Qt.ConnectionType.QueuedConnection)
             self._connections[index].append((signal, deliver))
 
+    def _clear_slot(self, index):
+        self._invalidate_slot(index)
+        # Both renderers reuse this slot. Stop the old sessions before clearing
+        # their sinks, including same-file replays and detached monitor sinks.
+        for player in (self.players[index], self.monitors[index]):
+            player.stop()
+            player.setSource(QUrl())
+            sink = player.videoSink()
+            if sink is not None:
+                sink.setVideoFrame(QVideoFrame())
+        self.frames[index] = QVideoFrame()
+        self._received[index] = self._consumed[index] = 0
+        self._monitor_waiting[index] = self._monitor_received[index] = False
+        self._last_frame_at[index] = time.monotonic()
+        self._connect_slot(index)
+        # VideoOutput.KeepLastFrame retains a separate displayed frame even
+        # after its QVideoSink is invalidated. Clear that renderer cache too.
+        self.slotReset.emit(index)
+
     def _watch_sink(self, index, sink):
         # Python callbacks on decoder threads can deadlock stop() against the
         # GIL; queued callbacks can accumulate. Pull the backend's latest frame.
@@ -150,12 +171,17 @@ class Playback(QObject):
     def _drain_frames(self):
         for index in range(2):
             monitor_sink = self.monitor_sinks[index]
-            if self._monitor_waiting[index] and monitor_sink is not None:
+            if (monitor_sink is not None
+                    and (self._monitor_waiting[index] or not self._monitor_received[index])):
                 frame = monitor_sink.videoFrame()
-                arrived = (frame.isValid() and abs(frame.startTime() / 1000
-                                                  - self.players[index].position()) < 200)
+                arrived = (frame.isValid()
+                           and not self.players[index].source().isEmpty()
+                           and self.monitors[index].source() == self.players[index].source()
+                           and abs(frame.startTime() / 1000
+                                   - self.players[index].position()) < 200)
                 del frame
                 if arrived:
+                    self._monitor_received[index] = True
                     self._monitor_waiting[index] = False
                     if self.players[index].playbackState() != QMediaPlayer.PlayingState:
                         self.monitors[index].pause()
@@ -176,11 +202,10 @@ class Playback(QObject):
                 self._frame(index, frame)
             del frame
             received = self._received[index]
-            if self.direct:
-                if received != self._consumed[index]:
-                    self._consumed[index] = received
-                    if index == self.active and self._waiting:
-                        self._ready()
+            if self.direct and received != self._consumed[index]:
+                self._consumed[index] = received
+        if self.direct and self.active >= 0 and self._waiting and self._received[self.active]:
+            self._ready()
 
     @Slot(int, QObject, bool)
     def attachSurface(self, index, sink, monitor):
@@ -192,6 +217,7 @@ class Playback(QObject):
         if self.monitor_sinks[index] is not None:
             self.detachSurface(index, self.monitor_sinks[index], True)
         self.monitor_sinks[index] = sink
+        self._monitor_received[index] = False
         player = self.monitors[index]
         player.setVideoSink(sink)
         self._sync_monitor(index, force=True)
@@ -212,6 +238,8 @@ class Playback(QObject):
         source = primary.source()
         if source != monitor.source():
             monitor.stop()
+            self._monitor_received[index] = False
+            monitor.videoSink().setVideoFrame(QVideoFrame())
             monitor.setSource(source)
             force = True
         monitor.setLoops(primary.loops())
@@ -352,15 +380,7 @@ class Playback(QObject):
         if kind == "video":
             self.frame_timer.setInterval(16)
         self._waiting = kind != "image"
-        self._invalidate_slot(self.active)
-        self._received[self.active] = self._consumed[self.active] = 0
-        self._last_frame_at[self.active] = time.monotonic()
-        self.players[self.active].videoSink().setVideoFrame(QVideoFrame())
-        self.players[self.active].stop()
-        # Reset the source even on same-file replay to separate decoder sessions.
-        self.players[self.active].setSource(QUrl())
-        self.frames[self.active] = QVideoFrame()
-        self._connect_slot(self.active)
+        self._clear_slot(self.active)
         self.audio[self.active].setVolume(0)
         if self._waiting:
             self.load_timer.start()
@@ -381,6 +401,14 @@ class Playback(QObject):
         return True
 
     def _ready(self):
+        if (self.direct and self._waiting and self.active >= 0
+                and self.layers[self.active]["kind"] == "video"
+                and (not self._received[self.active]
+                     or (self.monitor_sinks[self.active] is not None
+                         and not self._monitor_received[self.active]))):
+            # The monitor decodes independently. Keep the previous content/PPT
+            # until every attached renderer has a frame from the new session.
+            return
         self.load_timer.stop()
         self._waiting = False
         if not self.playing and self.active >= 0:
@@ -484,6 +512,7 @@ class Playback(QObject):
                                  for key in ("Resolution", "VideoFrameRate", "VideoCodec")}
                                 if metadata else {},
                     "monitor_attached": [s is not None for s in self.monitor_sinks],
+                    "monitor_ready": self._monitor_received[:],
                     "monitor_state": [str(m.playbackState()) for m in self.monitors],
                     "monitor_drift_ms": [m.position() - p.position()
                                          for m, p in zip(self.monitors, self.players, strict=True)]}
@@ -613,15 +642,8 @@ class Playback(QObject):
         """清空素材预览，避免不可读取的新选择仍显示旧素材。"""
         self.load_timer.stop()
         self.frame_timer.setInterval(250)
-        for monitor in self.monitors:
-            monitor.stop()
-            monitor.setSource(QUrl())
-        for i, player in enumerate(self.players):
-            self._invalidate_slot(i)
-            player.stop()
-            player.setSource(QUrl())
-            self.frames[i] = QVideoFrame()
-            self._connect_slot(i)
+        for i in range(2):
+            self._clear_slot(i)
         self.cue = None
         self.fault = ""
         self._stalled = False

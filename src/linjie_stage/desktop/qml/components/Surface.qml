@@ -24,6 +24,10 @@ Rectangle {
                 visible: surface.pb.layers[index].kind === "video"
                 fillMode: VideoOutput.PreserveAspectFit
                 endOfStreamPolicy: VideoOutput.KeepLastFrame
+                Connections {
+                    target: decks
+                    function onSlotReset(slot) { if (slot === index) video.clearOutput() }
+                }
                 property bool receiving: surface.rendering && surface.pb.layers[index].kind === "video"
                 onReceivingChanged: {
                     if (receiving) decks.attachSurface(index, video.videoSink, surface.monitor)

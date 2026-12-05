@@ -1,6 +1,6 @@
 [project]
 name = "linjie-stage-controller"
-version = "0.2.0"
+version = "0.2.1"
 description = "LinJie Windows 舞台中控"
 readme = "README.md"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

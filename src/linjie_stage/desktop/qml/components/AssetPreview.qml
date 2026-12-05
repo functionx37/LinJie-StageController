@@ -29,6 +29,10 @@ Column {
                     visible: preview.pb.layers[index].kind === "video"
                     fillMode: VideoOutput.PreserveAspectFit
                     endOfStreamPolicy: VideoOutput.KeepLastFrame
+                    Connections {
+                        target: preview.player
+                        function onSlotReset(slot) { if (slot === index) video.clearOutput() }
+                    }
                     Component.onCompleted: preview.player.attachSink(index, video.videoSink)
                     Component.onDestruction: preview.player.detachSink(index, video.videoSink)
                 }
